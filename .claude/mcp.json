@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "groww": {
+      "command": "/home/abhijeet/Documents/stations/growmcp/.venv/bin/python",
+      "args": ["/home/abhijeet/Documents/stations/growmcp/server.py"],
+      "env": {
+        "GROWW_API_KEY": "${GROWW_API_KEY}",
+        "GROWW_API_SECRET": "${GROWW_API_SECRET}"
+      }
+    }
+  }
+}
