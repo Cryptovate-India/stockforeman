@@ -1,10 +1,10 @@
 # Groww MCP Server
 
-An MCP (Model Context Protocol) server for the [Groww](https://groww.in) trading platform. This enables LLM applications like Claude to interact with your Groww trading account.
+An MCP (Model Context Protocol) server for the [Groww](https://groww.in) trading platform. This enables LLM applications to interact with your Groww trading account.
 
 ## Features
 
-- **Orders**: Place, modify, and cancel orders across Equity, F&O, and Commodities
+- **Orders**: Place, modify, cancel, and list orders across Equity, F&O, and Commodities
 - **Portfolio**: View holdings and positions
 - **Market Data**: Get quotes, LTP, OHLC, and historical candle data
 - **Instruments**: Search and lookup trading instruments
@@ -13,7 +13,13 @@ An MCP (Model Context Protocol) server for the [Groww](https://groww.in) trading
 
 ## Installation
 
-### Using uvx (Recommended)
+### Using Docker (Recommended)
+
+```bash
+docker pull abhijeet45/growwmcp:latest
+```
+
+### Using uvx
 
 ```bash
 uvx --from git+https://github.com/abhijeetmohanan/growwmcp.git growmcp
@@ -51,10 +57,27 @@ export GROWW_TOTP_SECRET=your_totp_secret
 
 Get your API credentials from [Groww Trade API](https://groww.in/trade-api).
 
-### Claude Code Configuration
+### MCP Configuration
 
-Add to your `.mcp.json` (project-level) or Claude Desktop config:
+Add to your `.mcp.json` (project-level) or MCP client config:
 
+**Using Docker:**
+```json
+{
+  "mcpServers": {
+    "groww": {
+      "command": "docker",
+      "args": ["run", "--rm", "-i", "-e", "GROWW_API_KEY", "-e", "GROWW_API_SECRET", "abhijeet45/growwmcp:latest"],
+      "env": {
+        "GROWW_API_KEY": "${GROWW_API_KEY}",
+        "GROWW_API_SECRET": "${GROWW_API_SECRET}"
+      }
+    }
+  }
+}
+```
+
+**Using uvx:**
 ```json
 {
   "mcpServers": {
@@ -78,6 +101,10 @@ Add to your `.mcp.json` (project-level) or Claude Desktop config:
 | `place_order` | Place a new order (BUY/SELL) |
 | `modify_order` | Modify an existing order |
 | `cancel_order` | Cancel a pending order |
+| `get_order_list` | List all orders (pending, executed, cancelled) |
+| `get_order_status` | Get status of a specific order |
+| `get_order_detail` | Get detailed order information |
+| `get_trades_for_order` | Get trades executed for an order |
 
 ### Portfolio
 | Tool | Description |
@@ -124,12 +151,13 @@ Add to your `.mcp.json` (project-level) or Claude Desktop config:
 
 ## Usage Examples
 
-Once configured, you can ask Claude:
+Once configured, you can interact with your trading account:
 
 - "What are my stock holdings?"
+- "What are my pending orders?"
 - "Buy 10 shares of RELIANCE at market price"
 - "What's the current price of TCS?"
-- "Show me the best performing Nifty 50 stocks this week"
+- "Show me the historical data for NIFTY"
 - "How much margin do I have available?"
 - "Search for silver ETFs"
 
@@ -155,7 +183,7 @@ Live feed: max 1000 concurrent subscriptions.
 
 - **TPIN Verification**: Selling DEMAT holdings requires manual TPIN verification via Groww app/website. This cannot be automated via API.
 - **API Approval**: If using API Key + Secret method, you need to approve access daily on Groww.
-- **Market Hours**: Orders can only be placed during market hours (9:15 AM - 3:30 PM IST).
+- **Market Hours**: Orders can only be placed during market hours (9:15 AM - 3:30 PM IST). AMO (After Market Orders) are queued for next trading day.
 
 ## License
 
