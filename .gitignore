@@ -40,4 +40,7 @@ Thumbs.db
 .env.local
 
 # MCP local config (contains env vars)
-# .mcp.json
+.mcp.json
+
+# Claude Code local config
+.claude/
