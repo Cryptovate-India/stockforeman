@@ -170,3 +170,122 @@ def register_order_tools(mcp: FastMCP) -> None:
             groww_order_id=groww_order_id,
             segment=segment_map.get(segment.upper(), segment),
         )
+
+    @mcp.tool()
+    def get_order_list(
+        page: int = 0,
+        page_size: int = 25,
+        segment: Optional[str] = None,
+    ) -> dict:
+        """Get list of orders (including pending, executed, cancelled).
+
+        Args:
+            page: Page number for pagination (default: 0)
+            page_size: Number of orders per page (default: 25)
+            segment: Optional filter by segment - CASH, FNO, or COMMODITY
+
+        Returns:
+            dict with list of orders including:
+            - groww_order_id, trading_symbol, exchange, segment
+            - order_type, transaction_type, product
+            - quantity, price, trigger_price
+            - order_status (PENDING, OPEN, EXECUTED, CANCELLED, REJECTED)
+            - placed_at, updated_at timestamps
+        """
+        groww = get_groww_client()
+
+        segment_map = {
+            "CASH": groww.SEGMENT_CASH,
+            "FNO": groww.SEGMENT_FNO,
+            "COMMODITY": groww.SEGMENT_COMMODITY,
+        }
+
+        kwargs = {"page": page, "page_size": page_size}
+        if segment:
+            kwargs["segment"] = segment_map.get(segment.upper(), segment)
+
+        return groww.get_order_list(**kwargs)
+
+    @mcp.tool()
+    def get_order_status(groww_order_id: str, segment: str) -> dict:
+        """Get the status of a specific order.
+
+        Args:
+            groww_order_id: The Groww order ID
+            segment: Market segment - CASH, FNO, or COMMODITY
+
+        Returns:
+            dict with order status details
+        """
+        groww = get_groww_client()
+
+        segment_map = {
+            "CASH": groww.SEGMENT_CASH,
+            "FNO": groww.SEGMENT_FNO,
+            "COMMODITY": groww.SEGMENT_COMMODITY,
+        }
+
+        return groww.get_order_status(
+            groww_order_id=groww_order_id,
+            segment=segment_map.get(segment.upper(), segment),
+        )
+
+    @mcp.tool()
+    def get_order_detail(groww_order_id: str, segment: str) -> dict:
+        """Get detailed information about a specific order.
+
+        Args:
+            groww_order_id: The Groww order ID
+            segment: Market segment - CASH, FNO, or COMMODITY
+
+        Returns:
+            dict with complete order details including:
+            - Order info (symbol, quantity, price, type)
+            - Status and timestamps
+            - Execution details
+        """
+        groww = get_groww_client()
+
+        segment_map = {
+            "CASH": groww.SEGMENT_CASH,
+            "FNO": groww.SEGMENT_FNO,
+            "COMMODITY": groww.SEGMENT_COMMODITY,
+        }
+
+        return groww.get_order_detail(
+            groww_order_id=groww_order_id,
+            segment=segment_map.get(segment.upper(), segment),
+        )
+
+    @mcp.tool()
+    def get_trades_for_order(
+        groww_order_id: str,
+        segment: str,
+        page: int = 0,
+        page_size: int = 25,
+    ) -> dict:
+        """Get list of trades executed for a specific order.
+
+        Args:
+            groww_order_id: The Groww order ID
+            segment: Market segment - CASH, FNO, or COMMODITY
+            page: Page number for pagination (default: 0)
+            page_size: Number of trades per page (default: 25)
+
+        Returns:
+            dict with list of trades for the order
+        """
+        groww = get_groww_client()
+
+        segment_map = {
+            "CASH": groww.SEGMENT_CASH,
+            "FNO": groww.SEGMENT_FNO,
+            "COMMODITY": groww.SEGMENT_COMMODITY,
+        }
+
+        return groww.get_trade_list_for_order(
+            groww_order_id=groww_order_id,
+            segment=segment_map.get(segment.upper(), segment),
+            page=page,
+            page_size=page_size,
+        )
