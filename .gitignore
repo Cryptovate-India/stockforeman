@@ -38,6 +38,7 @@ Thumbs.db
 # Environment variables
 .env
 .env.local
+deploy/.env
 
 # MCP local config (contains env vars)
 .mcp.json

@@ -22,20 +22,20 @@ docker pull abhijeet45/growwmcp:latest
 ### Using uvx
 
 ```bash
-uvx --from git+https://github.com/abhijeetmohanan/growwmcp.git growmcp
+uvx --from git+https://github.com/Cryptovate-India/stockforeman.git growmcp
 ```
 
 ### Using pip
 
 ```bash
-pip install git+https://github.com/abhijeetmohanan/growwmcp.git
+pip install git+https://github.com/Cryptovate-India/stockforeman.git
 ```
 
 ### From source
 
 ```bash
-git clone https://github.com/abhijeetmohanan/growwmcp.git
-cd growwmcp
+git clone https://github.com/Cryptovate-India/stockforeman.git
+cd stockforeman
 pip install -e .
 ```
 
@@ -83,7 +83,7 @@ Add to your `.mcp.json` (project-level) or MCP client config:
   "mcpServers": {
     "groww": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/abhijeetmohanan/growwmcp.git", "growmcp"],
+      "args": ["--from", "git+https://github.com/Cryptovate-India/stockforeman.git", "growmcp"],
       "env": {
         "GROWW_API_KEY": "${GROWW_API_KEY}",
         "GROWW_API_SECRET": "${GROWW_API_SECRET}"
