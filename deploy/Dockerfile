@@ -15,8 +15,13 @@ COPY src/ src/
 COPY CLAUDE.md .
 
 # Install the package plus the ASGI server used by the HTTP entrypoint.
+# Pin `mcp` to a known-good version: newer releases moved/removed
+# `mcp.server.fastmcp`, which the upstream `growmcp` package imports. Leaving it
+# unpinned makes rebuilds non-reproducible and can break startup with
+# "ModuleNotFoundError: No module named 'mcp.server.fastmcp'".
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir . "uvicorn>=0.30" && \
+    pip install --no-cache-dir . "uvicorn>=0.30" "mcp==1.28.1" && \
+    python -c "import mcp.server.fastmcp; print('mcp.server.fastmcp OK')" && \
     find /usr/local/lib/python3.11/site-packages -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 
 # ---------- Production stage ----------
