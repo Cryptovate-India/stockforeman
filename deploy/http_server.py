@@ -476,7 +476,20 @@ def build_app():
 
 def main():
     port = int(os.environ.get("PORT", "8080"))
+
+    # Start the in-process background worker that fires the Claude routine on a
+    # schedule (every 10 min, 09:00-15:30 IST, weekdays). No-op unless
+    # ROUTINE_SCHEDULER_ENABLED=true. Kept in the same container/process because
+    # the Container App runs a single always-on replica (no duplicate fires).
+    try:
+        from routine_scheduler import start_scheduler
+
+        start_scheduler()
+    except Exception as exc:  # pragma: no cover - never block the MCP server
+        print(f"WARNING: routine scheduler failed to start: {exc}", flush=True)
+
     uvicorn.run(build_app(), host="0.0.0.0", port=port)
+
 
 
 if __name__ == "__main__":

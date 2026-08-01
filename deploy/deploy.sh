@@ -39,6 +39,15 @@ fi
 : "${GROWW_TOTP_SECRET:?set GROWW_TOTP_SECRET in deploy/.env}"
 : "${MCP_BEARER_TOKEN:?set MCP_BEARER_TOKEN in deploy/.env}"
 
+# ---- Claude routine background worker (in-process scheduler) ----
+# Fires the Claude routine every 10 min, 09:00-15:30 IST, weekdays.
+ROUTINE_SCHEDULER_ENABLED="${ROUTINE_SCHEDULER_ENABLED:-true}"
+CLAUDE_ROUTINE_URL="${CLAUDE_ROUTINE_URL:-https://api.anthropic.com/v1/claude_code/routines/trig_01EEvbdi88evHYFApjuGTUaq/fire}"
+ROUTINE_EXTRA_TEXT="${ROUTINE_EXTRA_TEXT:-Scheduled trigger from Groww MCP container.}"
+ROUTINE_TIMEZONE="${ROUTINE_TIMEZONE:-Asia/Kolkata}"
+: "${CLAUDE_ROUTINE_TOKEN:?set CLAUDE_ROUTINE_TOKEN in deploy/.env}"
+
+
 AZURE_LOCATION="${AZURE_LOCATION:-centralindia}"
 AZURE_RESOURCE_GROUP="${AZURE_RESOURCE_GROUP:-groww-mcp-rg}"
 ACR_NAME="${ACR_NAME:-growwmcpacr}"
@@ -144,7 +153,8 @@ if az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" -
     --secrets \
       groww-totp-token="${GROWW_TOTP_TOKEN}" \
       groww-totp-secret="${GROWW_TOTP_SECRET}" \
-      mcp-bearer-token="${MCP_BEARER_TOKEN}" -o none
+      mcp-bearer-token="${MCP_BEARER_TOKEN}" \
+      claude-routine-token="${CLAUDE_ROUTINE_TOKEN}" -o none
 
   az containerapp update \
     -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" \
@@ -155,8 +165,14 @@ if az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" -
       PORT=8080 \
       GROWW_TOTP_TOKEN=secretref:groww-totp-token \
       GROWW_TOTP_SECRET=secretref:groww-totp-secret \
-      MCP_BEARER_TOKEN=secretref:mcp-bearer-token -o none
+      MCP_BEARER_TOKEN=secretref:mcp-bearer-token \
+      ROUTINE_SCHEDULER_ENABLED="${ROUTINE_SCHEDULER_ENABLED}" \
+      CLAUDE_ROUTINE_URL="${CLAUDE_ROUTINE_URL}" \
+      CLAUDE_ROUTINE_TOKEN=secretref:claude-routine-token \
+      ROUTINE_EXTRA_TEXT="${ROUTINE_EXTRA_TEXT}" \
+      ROUTINE_TIMEZONE="${ROUTINE_TIMEZONE}" -o none
 else
+
 
   echo "==> Creating container app"
   az containerapp create \
@@ -177,13 +193,20 @@ else
       groww-totp-token="${GROWW_TOTP_TOKEN}" \
       groww-totp-secret="${GROWW_TOTP_SECRET}" \
       mcp-bearer-token="${MCP_BEARER_TOKEN}" \
+      claude-routine-token="${CLAUDE_ROUTINE_TOKEN}" \
     --env-vars \
       MCP_TRANSPORT=streamable-http \
       PORT=8080 \
       GROWW_TOTP_TOKEN=secretref:groww-totp-token \
       GROWW_TOTP_SECRET=secretref:groww-totp-secret \
-      MCP_BEARER_TOKEN=secretref:mcp-bearer-token -o none
+      MCP_BEARER_TOKEN=secretref:mcp-bearer-token \
+      ROUTINE_SCHEDULER_ENABLED="${ROUTINE_SCHEDULER_ENABLED}" \
+      CLAUDE_ROUTINE_URL="${CLAUDE_ROUTINE_URL}" \
+      CLAUDE_ROUTINE_TOKEN=secretref:claude-routine-token \
+      ROUTINE_EXTRA_TEXT="${ROUTINE_EXTRA_TEXT}" \
+      ROUTINE_TIMEZONE="${ROUTINE_TIMEZONE}" -o none
 fi
+
 
 FQDN="$(az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" --query properties.configuration.ingress.fqdn -o tsv)"
 

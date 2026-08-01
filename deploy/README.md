@@ -9,9 +9,11 @@ it to Claude.ai (Pro) as a custom connector.
 | File | Purpose |
 |---|---|
 | `http_server.py` | Runs the FastMCP server over **Streamable HTTP** with a bearer-token guard |
+| `routine_scheduler.py` | In-process background worker that fires a Claude Code Routine on a schedule |
 | `Dockerfile` | Builds the remote HTTP image (build context = repo root) |
 | `deploy.sh` | One-shot deploy: ACR build + Container Apps create/update |
 | `.env.example` | Template for credentials + Azure settings (copy to `.env`) |
+
 
 ## Why the wrapper?
 
@@ -81,7 +83,64 @@ https://groww-mcp.<hash>.centralindia.azurecontainerapps.io/mcp
 
 ---
 
+## Background worker: Claude Pro routine trigger
+
+The same container also runs an **in-process background worker**
+(`routine_scheduler.py`) that fires a Claude Code Routine on a schedule — no
+extra container, VM, or cron needed.
+
+- **Schedule:** every 10 minutes, **09:00–15:30 IST inclusive, Mon–Fri**
+  (implemented with two APScheduler cron triggers so 15:30 is the exact last fire).
+- **What it does:** `POST` to the routine `.../fire` endpoint with the required
+  Anthropic headers, equivalent to:
+  ```bash
+  curl -X POST "$CLAUDE_ROUTINE_URL" \
+    -H "Authorization: Bearer $CLAUDE_ROUTINE_TOKEN" \
+    -H "anthropic-version: 2023-06-01" \
+    -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
+    -H "Content-Type: application/json" \
+    -d '{"text": "Scheduled trigger from Groww MCP container."}'
+  ```
+- **Why in-process is safe here:** the app runs a single always-on replica
+  (`min-replicas=1`, `max-replicas=1`), so exactly one scheduler runs and there
+  are **no duplicate fires**. Failures are caught + logged and never crash the
+  MCP server.
+
+### Config (set in `deploy/.env`, injected by `deploy.sh`)
+
+| Variable | Default | Notes |
+|---|---|---|
+| `CLAUDE_ROUTINE_TOKEN` | *(required)* | The `sk-ant-oat01-...` token. Stored as ACA secret `claude-routine-token`. |
+| `ROUTINE_SCHEDULER_ENABLED` | `true` | Set `false` to disable the worker without redeploying code. |
+| `CLAUDE_ROUTINE_URL` | `.../trig_01EEvbdi88evHYFApjuGTUaq/fire` | The routine trigger endpoint. |
+| `ROUTINE_EXTRA_TEXT` | `Scheduled trigger from Groww MCP container.` | Body `text` value. |
+| `ROUTINE_TIMEZONE` | `Asia/Kolkata` | IANA tz used by the cron schedule. |
+
+### Test / verify
+
+```bash
+# One-off fire, locally (no scheduler):
+export CLAUDE_ROUTINE_TOKEN=sk-ant-oat01-...
+ROUTINE_FIRE_NOW=true python deploy/routine_scheduler.py
+
+# Run the scheduler locally:
+export ROUTINE_SCHEDULER_ENABLED=true CLAUDE_ROUTINE_TOKEN=sk-ant-oat01-...
+python deploy/routine_scheduler.py
+
+# In production, watch fires in the container logs:
+az containerapp logs show -n groww-mcp -g groww-mcp-rg --follow | grep -i routine
+```
+
+> **Scaling note:** if you ever raise `max-replicas` above 1, each replica would
+> run its own scheduler and fire duplicates. In that case switch to a leader lock
+> or move this to a dedicated **Azure Container Apps Job** with `--cron-expression`.
+> Also note the schedule fires on **all weekdays including NSE market holidays**;
+> add a holiday check if you need to skip them.
+
+---
+
 ## Notes & caveats
+
 
 - **Always-on:** `min-replicas=1`, `max-replicas=1`. MCP sessions are stateful, so we
   avoid scale-to-zero and multi-replica load balancing. Cost is roughly a few USD/month.

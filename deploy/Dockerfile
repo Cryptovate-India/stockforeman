@@ -20,9 +20,10 @@ COPY CLAUDE.md .
 # unpinned makes rebuilds non-reproducible and can break startup with
 # "ModuleNotFoundError: No module named 'mcp.server.fastmcp'".
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir . "uvicorn>=0.30" "mcp==1.28.1" && \
+    pip install --no-cache-dir . "uvicorn>=0.30" "mcp==1.28.1" "apscheduler>=3.10,<4" "tzdata" && \
     python -c "import mcp.server.fastmcp; print('mcp.server.fastmcp OK')" && \
     find /usr/local/lib/python3.11/site-packages -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+
 
 # ---------- Production stage ----------
 FROM python:3.11-alpine
@@ -38,10 +39,12 @@ COPY --from=builder /usr/local/lib/python3.11/site-packages /usr/local/lib/pytho
 COPY --from=builder /usr/local/bin /usr/local/bin
 COPY --from=builder /app/src /app/src
 
-# HTTP entrypoint
+# HTTP entrypoint + in-process routine scheduler (background worker)
 COPY deploy/http_server.py /app/http_server.py
+COPY deploy/routine_scheduler.py /app/routine_scheduler.py
 
 RUN chown -R appuser:appgroup /app
+
 USER appuser
 
 # Defaults (override in Azure Container Apps)
