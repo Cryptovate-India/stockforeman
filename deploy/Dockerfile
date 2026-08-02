@@ -43,6 +43,9 @@ COPY --from=builder /app/src /app/src
 COPY deploy/http_server.py /app/http_server.py
 COPY deploy/routine_scheduler.py /app/routine_scheduler.py
 
+# Admin console (SQLite store + routes + static assets)
+COPY deploy/admin/ /app/admin/
+
 RUN chown -R appuser:appgroup /app
 
 USER appuser

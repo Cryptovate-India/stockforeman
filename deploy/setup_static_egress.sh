@@ -41,6 +41,11 @@ CONTAINERAPP_NAME="${CONTAINERAPP_NAME:-groww-mcp}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 IMAGE="${ACR_NAME}.azurecr.io/growwmcp:${IMAGE_TAG}"
 
+# ---- Admin console persistence (Azure Files share) ----
+STORAGE_ACCOUNT="${STORAGE_ACCOUNT:-growwmcpsa}"
+STORAGE_SHARE="${STORAGE_SHARE:-groww-admin-data}"
+STORAGE_MOUNT_PATH="${STORAGE_MOUNT_PATH:-/app/data}"
+
 # ---- New networking resource names ----
 VNET_NAME="${VNET_NAME:-groww-mcp-vnet}"
 SUBNET_NAME="${SUBNET_NAME:-aca-infra}"
@@ -141,12 +146,20 @@ az containerapp create \
     groww-totp-token="${GROWW_TOTP_TOKEN}" \
     groww-totp-secret="${GROWW_TOTP_SECRET}" \
     mcp-bearer-token="${MCP_BEARER_TOKEN}" \
+    claude-routine-token="${CLAUDE_ROUTINE_TOKEN:-}" \
   --env-vars \
     MCP_TRANSPORT=streamable-http \
     PORT=8080 \
     GROWW_TOTP_TOKEN=secretref:groww-totp-token \
     GROWW_TOTP_SECRET=secretref:groww-totp-secret \
-    MCP_BEARER_TOKEN=secretref:mcp-bearer-token -o none
+    MCP_BEARER_TOKEN=secretref:mcp-bearer-token \
+    ROUTINE_SCHEDULER_ENABLED="${ROUTINE_SCHEDULER_ENABLED:-true}" \
+    CLAUDE_ROUTINE_URL="${CLAUDE_ROUTINE_URL:-https://api.anthropic.com/v1/claude_code/routines/trig_01EEvbdi88evHYFApjuGTUaq/fire}" \
+    CLAUDE_ROUTINE_TOKEN=secretref:claude-routine-token \
+    ROUTINE_EXTRA_TEXT="${ROUTINE_EXTRA_TEXT:-Scheduled trigger from Groww MCP container.}" \
+    ROUTINE_TIMEZONE="${ROUTINE_TIMEZONE:-Asia/Kolkata}" \
+  --storage-mount \
+    "${STORAGE_ACCOUNT}/${STORAGE_SHARE}=${STORAGE_MOUNT_PATH}" -o none
 
 FQDN="$(az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" --query properties.configuration.ingress.fqdn -o tsv)"
 
@@ -162,6 +175,9 @@ echo "        https://${FQDN}/mcp"
 echo ""
 echo "  Health check:"
 echo "        curl https://${FQDN}/health"
+echo ""
+echo "  Admin console (manage scheduler + run history):"
+echo "        https://${FQDN}/admin"
 echo ""
 echo "  Update your Claude connector URL to:"
 echo "        https://${FQDN}/mcp?token=${MCP_BEARER_TOKEN}"

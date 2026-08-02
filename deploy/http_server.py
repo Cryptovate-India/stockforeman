@@ -49,6 +49,10 @@ from mcp.server.transport_security import TransportSecuritySettings
 # Import the already-configured FastMCP instance (all tools registered).
 from growmcp.server import mcp
 
+# Admin console (in-process scheduler management + run history).
+from admin.routes import AdminApp
+from admin.store import Store
+
 
 # ---------------------------------------------------------------------------
 # Small ASGI helpers
@@ -204,6 +208,11 @@ class OAuthGateway:
 
         if path == "/health":
             await _send(send, 200, b"ok", "text/plain; charset=utf-8")
+            return
+
+        # Admin console is served OUTSIDE the OAuth gateway (no auth for now).
+        if path == "/admin" or path.startswith("/admin/"):
+            await self.app(scope, receive, send)
             return
 
         if method == "OPTIONS":
@@ -431,7 +440,7 @@ class OAuthGateway:
 # ---------------------------------------------------------------------------
 # App assembly
 # ---------------------------------------------------------------------------
-def build_app():
+def build_app(store: Store | None = None, scheduler=None):
     transport = os.environ.get("MCP_TRANSPORT", "streamable-http").lower()
 
     mcp.settings.host = "0.0.0.0"
@@ -454,12 +463,27 @@ def build_app():
         )
 
     if transport == "sse":
-        app = mcp.sse_app()
+        mcp_app = mcp.sse_app()
     else:
-        app = mcp.streamable_http_app()
+        mcp_app = mcp.streamable_http_app()
 
     # Normalize Accept header for lenient clients, then front with OAuth.
-    app = AcceptHeaderShim(app)
+    mcp_app = AcceptHeaderShim(mcp_app)
+
+    # Admin console (served OUTSIDE the OAuth gateway; no auth for now).
+    if store is not None and scheduler is not None:
+        admin_app = AdminApp(store, scheduler)
+
+        async def _router(scope, receive, send):
+            path = scope.get("path", "")
+            if path == "/admin" or path.startswith("/admin/"):
+                await admin_app(scope, receive, send)
+                return
+            await mcp_app(scope, receive, send)
+
+        app = _router
+    else:
+        app = mcp_app
 
     secret = os.environ.get("MCP_BEARER_TOKEN")
     if not secret:
@@ -477,18 +501,20 @@ def build_app():
 def main():
     port = int(os.environ.get("PORT", "8080"))
 
-    # Start the in-process background worker that fires the Claude routine on a
-    # schedule (every 10 min, 09:00-15:30 IST, weekdays). No-op unless
-    # ROUTINE_SCHEDULER_ENABLED=true. Kept in the same container/process because
-    # the Container App runs a single always-on replica (no duplicate fires).
+    # Admin store (SQLite) + in-process scheduler. The scheduler fires the
+    # Claude routine on a schedule and records every run in the store. Settings
+    # are editable at runtime from the admin console (no redeploy needed).
+    store = Store()
+    scheduler = None
     try:
-        from routine_scheduler import start_scheduler
+        from routine_scheduler import RoutineScheduler
 
-        start_scheduler()
+        scheduler = RoutineScheduler(store)
+        scheduler.start()
     except Exception as exc:  # pragma: no cover - never block the MCP server
         print(f"WARNING: routine scheduler failed to start: {exc}", flush=True)
 
-    uvicorn.run(build_app(), host="0.0.0.0", port=port)
+    uvicorn.run(build_app(store=store, scheduler=scheduler), host="0.0.0.0", port=port)
 
 
 

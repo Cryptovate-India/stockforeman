@@ -10,6 +10,7 @@ it to Claude.ai (Pro) as a custom connector.
 |---|---|
 | `http_server.py` | Runs the FastMCP server over **Streamable HTTP** with a bearer-token guard |
 | `routine_scheduler.py` | In-process background worker that fires a Claude Code Routine on a schedule |
+| `admin/` | Admin console: SQLite store, API routes, and static UI (Dashboard + Settings) |
 | `Dockerfile` | Builds the remote HTTP image (build context = repo root) |
 | `deploy.sh` | One-shot deploy: ACR build + Container Apps create/update |
 | `.env.example` | Template for credentials + Azure settings (copy to `.env`) |
@@ -136,6 +137,51 @@ az containerapp logs show -n groww-mcp -g groww-mcp-rg --follow | grep -i routin
 > or move this to a dedicated **Azure Container Apps Job** with `--cron-expression`.
 > Also note the schedule fires on **all weekdays including NSE market holidays**;
 > add a holiday check if you need to skip them.
+
+---
+
+## Admin console
+
+The same container also serves an **admin console** at `/admin` (no auth for now)
+that lets you manage the routine scheduler and inspect run history **without
+redeploying**.
+
+### Dashboard tab
+- **Run history** — paginated table of every routine fire (scheduled + manual),
+  with timestamp, trigger type, status, HTTP status, and run ID.
+- **Response payload** — click any response cell to view the full payload in a modal.
+- **Run Now** — manually fire the routine immediately and see the result.
+- **Filters** — filter by trigger type (scheduled/manual) and status (fired/error).
+
+### Settings tab
+- **Routines list** — shows every configured routine as a card with its URL,
+  cron expression, timezone, token (masked), and extra text.
+- **Add Routine** — create a new routine with its own:
+  - **Name** — human-readable label.
+  - **Routine URL** — the `.../fire` endpoint.
+  - **Token** — the `sk-ant-oat01-...` bearer token for that routine.
+  - **Cron expression** — 5-field cron, `;`-separated for multiple expressions.
+    Validated before saving; takes effect immediately.
+  - **Timezone** — IANA tz name (e.g. `Asia/Kolkata`).
+  - **Extra text** — the `text` value sent in the routine fire body.
+  - **Enabled** — toggle whether the routine is scheduled.
+- **Edit / Delete** — update or remove a routine from the card's action buttons
+  (editing an existing routine keeps the token unless you type a new one).
+- Each routine can be fired manually from its card ("Run Now") or from the
+  Dashboard's routine selector.
+
+### Persistence
+Routines and run history are stored in a SQLite DB at `/app/data/admin.db`,
+backed by an **Azure Files share** mounted into the container. This means your
+routine configs and run history **survive restarts and redeploys**.
+
+### Access
+```
+https://<fqdn>/admin
+```
+
+> **Note:** The admin console is currently **unauthenticated** (per requirements).
+> Before exposing it publicly, add auth (e.g. an admin bearer token or IP allowlist).
 
 ---
 

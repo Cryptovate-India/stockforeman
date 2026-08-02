@@ -56,6 +56,12 @@ CONTAINERAPP_NAME="${CONTAINERAPP_NAME:-groww-mcp}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 IMAGE="${ACR_NAME}.azurecr.io/growwmcp:${IMAGE_TAG}"
 
+# ---- Admin console persistence (Azure Files share) ----
+# Holds the SQLite DB (settings + run history) so it survives restarts/redeploys.
+STORAGE_ACCOUNT="${STORAGE_ACCOUNT:-growwmcpsa}"
+STORAGE_SHARE="${STORAGE_SHARE:-groww-admin-data}"
+STORAGE_MOUNT_PATH="${STORAGE_MOUNT_PATH:-/app/data}"
+
 # ---- Static egress (NAT Gateway) networking ----
 # Gives the app a GUARANTEED fixed outbound IP to whitelist with Groww.
 VNET_NAME="${VNET_NAME:-groww-mcp-vnet}"
@@ -91,6 +97,20 @@ az acr build \
   --image "growwmcp:${IMAGE_TAG}" \
   --file "${REPO_ROOT}/deploy/Dockerfile" \
   "${REPO_ROOT}"
+
+# ---- Admin console persistence: Azure Storage account + Files share ----
+# Holds the SQLite DB (settings + run history) so it survives restarts/redeploys.
+echo "==> Ensuring Azure Files share for admin data"
+az storage account show -n "${STORAGE_ACCOUNT}" -g "${AZURE_RESOURCE_GROUP}" -o none 2>/dev/null || \
+  az storage account create \
+    -n "${STORAGE_ACCOUNT}" -g "${AZURE_RESOURCE_GROUP}" -l "${AZURE_LOCATION}" \
+    --sku Standard_LRS --kind StorageV2 --allow-blob-public-access false -o none
+
+STORAGE_KEY="$(az storage account keys list -n "${STORAGE_ACCOUNT}" -g "${AZURE_RESOURCE_GROUP}" --query '[0].value' -o tsv)"
+
+az storage share create \
+  --account-name "${STORAGE_ACCOUNT}" --account-key "${STORAGE_KEY}" \
+  --name "${STORAGE_SHARE}" -o none 2>/dev/null || true
 
 # ---- Static egress: Public IP + NAT Gateway + VNet/subnet (idempotent) ----
 echo "==> Ensuring static egress networking (NAT Gateway)"
@@ -141,7 +161,7 @@ ACR_SERVER="$(az acr show -n "${ACR_NAME}" -g "${AZURE_RESOURCE_GROUP}" --query 
 ACR_USER="$(az acr credential show -n "${ACR_NAME}" --query username -o tsv)"
 ACR_PASS="$(az acr credential show -n "${ACR_NAME}" --query 'passwords[0].value' -o tsv)"
 
-# ---- Create or update the container app ----
+# ---- Create or update the container app (image + env; storage attached next) ----
 if az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" -o none 2>/dev/null; then
   echo "==> Updating existing container app"
   az containerapp registry set \
@@ -172,8 +192,6 @@ if az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" -
       ROUTINE_EXTRA_TEXT="${ROUTINE_EXTRA_TEXT}" \
       ROUTINE_TIMEZONE="${ROUTINE_TIMEZONE}" -o none
 else
-
-
   echo "==> Creating container app"
   az containerapp create \
     -n "${CONTAINERAPP_NAME}" \
@@ -207,6 +225,55 @@ else
       ROUTINE_TIMEZONE="${ROUTINE_TIMEZONE}" -o none
 fi
 
+# ---- Attach Azure Files storage volume (works for both create and update) ----
+# `az containerapp env storage set` registers the Azure Files share in the
+# Container Apps environment. Then we attach it to the app as a volume with a
+# mount path via a direct REST PATCH (the CLI's `--storage-mount` / `--yaml`
+# flags don't support partial updates in this extension version).
+STORAGE_NAME="groww-admin-data"
+
+az containerapp env storage set \
+  -n "${CONTAINERAPPS_ENV}" -g "${AZURE_RESOURCE_GROUP}" \
+  --storage-name "${STORAGE_NAME}" \
+  -a "${STORAGE_ACCOUNT}" \
+  -k "${STORAGE_KEY}" \
+  -f "${STORAGE_SHARE}" \
+  --access-mode ReadWrite -o none
+
+# Build the JSON patch only if the app doesn't already have the volume attached.
+HAS_VOLUME="$(az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" \
+  --query "properties.template.volumes[?name=='${STORAGE_NAME}'] | length(@)" -o tsv 2>/dev/null)"
+
+if [[ "${HAS_VOLUME}" == "0" || -z "${HAS_VOLUME}" ]]; then
+  APP_ID="$(az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" --query id -o tsv)"
+
+  az rest --method PATCH \
+    --url "https://management.azure.com${APP_ID}?api-version=2024-03-01" \
+    --body "{
+      \"properties\": {
+        \"template\": {
+          \"containers\": [
+            {
+              \"name\": \"${CONTAINERAPP_NAME}\",
+              \"volumeMounts\": [
+                {\"volumeName\": \"${STORAGE_NAME}\", \"mountPath\": \"${STORAGE_MOUNT_PATH}\"}
+              ]
+            }
+          ],
+          \"volumes\": [
+            {
+              \"name\": \"${STORAGE_NAME}\",
+              \"storageType\": \"AzureFile\",
+              \"storageName\": \"${STORAGE_NAME}\"
+            }
+          ]
+        }
+      }
+    }" -o none
+  echo "==> Storage volume attached to ${CONTAINERAPP_NAME}."
+else
+  echo "==> Storage volume already attached."
+fi
 
 FQDN="$(az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" --query properties.configuration.ingress.fqdn -o tsv)"
 
@@ -223,6 +290,9 @@ echo "    https://${FQDN}/mcp"
 echo ""
 echo "  Health check:"
 echo "    curl https://${FQDN}/health"
+echo ""
+echo "  Admin console (manage scheduler + run history):"
+echo "    https://${FQDN}/admin"
 echo ""
 echo "  Add to Claude.ai (Settings -> Connectors -> Add custom connector):"
 echo "    URL:  https://${FQDN}/mcp        <-- plain URL, NO ?token"
