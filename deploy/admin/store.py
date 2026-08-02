@@ -27,12 +27,49 @@ class Store:
         self.db_path = db_path or os.environ.get("ADMIN_DB_PATH", DEFAULT_DB_PATH)
         os.makedirs(os.path.dirname(self.db_path) or ".", exist_ok=True)
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        # Azure Files (SMB) has weak file-locking semantics. Use a generous
+        # busy timeout so concurrent readers/writers wait instead of failing
+        # immediately with "database is locked". Also retry the initial
+        # schema setup a few times in case a stale lock is being released.
+        self._conn = sqlite3.connect(
+            self.db_path,
+            check_same_thread=False,
+            timeout=30.0,
+            isolation_level=None,  # autocommit; explicit BEGIN/COMMIT below
+        )
         self._conn.row_factory = sqlite3.Row
         with self._lock:
-            self._init_schema()
+            self._conn.execute("PRAGMA busy_timeout = 30000")
+            self._conn.execute("PRAGMA journal_mode = TRUNCATE")
+            self._conn.execute("PRAGMA synchronous = NORMAL")
+            self._init_with_retry()
             self._migrate_runs()
             self._seed_default_routine()
+
+    def _init_with_retry(self, attempts: int = 20, delay: float = 10.0) -> None:
+        """Run schema init with retries to survive transient SMB lock errors.
+
+        Azure Files (SMB) can hold stale locks for a while after a container
+        stops. Retry for up to ~3 minutes so a rolling deploy doesn't crash
+        the new revision while the old one is still shutting down.
+        """
+        last_exc: Exception | None = None
+        for i in range(attempts):
+            try:
+                self._init_schema()
+                return
+            except sqlite3.OperationalError as exc:
+                last_exc = exc
+                if "locked" in str(exc).lower():
+                    print(
+                        f"WARNING: SQLite DB locked (attempt {i + 1}/{attempts}), "
+                        f"retrying in {delay}s...",
+                        flush=True,
+                    )
+                    time.sleep(delay)
+                    continue
+                raise
+        raise last_exc  # type: ignore[misc]
 
     # ------------------------------------------------------------------
     # Schema

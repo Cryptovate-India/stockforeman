@@ -175,6 +175,12 @@ Routines and run history are stored in a SQLite DB at `/app/data/admin.db`,
 backed by an **Azure Files share** mounted into the container. This means your
 routine configs and run history **survive restarts and redeploys**.
 
+The same Azure Files share also backs the MCP server's **persistent JSON
+storage** tools (`store_data`, `get_data`, `list_data`, `delete_data`). Raw
+JSON documents are written to `/app/data/storage/*.json` (override with the
+`MCP_STORAGE_DIR` env var), so Claude can persist analysis results, watchlists,
+trade notes, etc. across sessions and redeploys.
+
 ### Access
 ```
 https://<fqdn>/admin

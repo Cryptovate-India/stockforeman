@@ -8,6 +8,7 @@ from .tools.market_data import register_market_data_tools
 from .tools.instruments import register_instrument_tools
 from .tools.margin import register_margin_tools
 from .tools.feeds import register_feed_tools
+from .tools.storage import register_storage_tools
 
 # Initialize the MCP server
 mcp = FastMCP(
@@ -22,6 +23,7 @@ mcp = FastMCP(
     - Instruments: Search and lookup trading instruments
     - Margin: Check available margin and calculate order margin requirements
     - Live Feeds: Subscribe to real-time price updates via WebSocket
+    - Persistent Storage: Store and retrieve raw JSON data in the persistent store
 
     Exchanges: NSE, BSE, MCX
     Segments: CASH (equity), FNO (derivatives), COMMODITY
@@ -37,6 +39,7 @@ register_market_data_tools(mcp)
 register_instrument_tools(mcp)
 register_margin_tools(mcp)
 register_feed_tools(mcp)
+register_storage_tools(mcp)
 
 
 def main():

@@ -440,7 +440,14 @@ class OAuthGateway:
 # ---------------------------------------------------------------------------
 # App assembly
 # ---------------------------------------------------------------------------
-def build_app(store: Store | None = None, scheduler=None):
+def build_app(store: Store | None = None, scheduler=None, holder=None):
+    """Build the ASGI app.
+
+    ``holder`` is an optional mutable object with ``store``/``scheduler`` attrs
+    that the background thread updates after initialization. When provided, the
+    admin router reads from the holder on each request so it always sees the
+    latest references.
+    """
     transport = os.environ.get("MCP_TRANSPORT", "streamable-http").lower()
 
     mcp.settings.host = "0.0.0.0"
@@ -471,19 +478,28 @@ def build_app(store: Store | None = None, scheduler=None):
     mcp_app = AcceptHeaderShim(mcp_app)
 
     # Admin console (served OUTSIDE the OAuth gateway; no auth for now).
-    if store is not None and scheduler is not None:
-        admin_app = AdminApp(store, scheduler)
+    # Always register the admin router so /admin works even while the
+    # store/scheduler are still initializing in the background thread.
+    # Use a mutable holder so the background thread can update the store
+    # and scheduler references after initialization completes.
+    if holder is None:
+        holder = type("Holder", (), {})()
+        holder.store = store
+        holder.scheduler = scheduler
+    ref_store = holder.store if holder.store is not None else store
+    ref_scheduler = holder.scheduler if holder.scheduler is not None else scheduler
+    holder.store = ref_store
+    holder.scheduler = ref_scheduler
 
-        async def _router(scope, receive, send):
-            path = scope.get("path", "")
-            if path == "/admin" or path.startswith("/admin/"):
-                await admin_app(scope, receive, send)
-                return
-            await mcp_app(scope, receive, send)
+    async def _router(scope, receive, send):
+        path = scope.get("path", "")
+        if path == "/admin" or path.startswith("/admin/"):
+            admin_app = AdminApp(holder.store, holder.scheduler)
+            await admin_app(scope, receive, send)
+            return
+        await mcp_app(scope, receive, send)
 
-        app = _router
-    else:
-        app = mcp_app
+    app = _router
 
     secret = os.environ.get("MCP_BEARER_TOKEN")
     if not secret:
@@ -504,17 +520,41 @@ def main():
     # Admin store (SQLite) + in-process scheduler. The scheduler fires the
     # Claude routine on a schedule and records every run in the store. Settings
     # are editable at runtime from the admin console (no redeploy needed).
-    store = Store()
-    scheduler = None
-    try:
-        from routine_scheduler import RoutineScheduler
+    #
+    # The store lives on an Azure Files (SMB) share, which can hold stale
+    # SQLite locks for a while after a container stops. NEVER let a store
+    # failure block the MCP server - the trading tools must stay available.
+    # Start the store/scheduler in a background thread so the MCP server
+    # comes up immediately even if the SQLite lock is still held.
+    #
+    # The holder is shared between the background thread (which writes the
+    # initialized store/scheduler) and the ASGI app (which reads them on each
+    # /admin request), so the admin console comes alive once initialization
+    # succeeds without blocking MCP startup.
+    holder = type("Holder", (), {})()
+    holder.store = None
+    holder.scheduler = None
 
-        scheduler = RoutineScheduler(store)
-        scheduler.start()
-    except Exception as exc:  # pragma: no cover - never block the MCP server
-        print(f"WARNING: routine scheduler failed to start: {exc}", flush=True)
+    def _start_admin():
+        try:
+            holder.store = Store()
+            from routine_scheduler import RoutineScheduler
 
-    uvicorn.run(build_app(store=store, scheduler=scheduler), host="0.0.0.0", port=port)
+            holder.scheduler = RoutineScheduler(holder.store)
+            holder.scheduler.start()
+            print("INFO: admin store + routine scheduler started.", flush=True)
+        except Exception as exc:  # pragma: no cover - never block the MCP server
+            print(f"WARNING: admin store/scheduler failed to start: {exc}", flush=True)
+
+    import threading
+
+    threading.Thread(target=_start_admin, daemon=True).start()
+
+    uvicorn.run(
+        build_app(holder=holder),
+        host="0.0.0.0",
+        port=port,
+    )
 
 
 

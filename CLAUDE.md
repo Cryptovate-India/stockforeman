@@ -97,6 +97,16 @@ feed.unsubscribe_ltp(instruments_list)
 
 Additional feeds: `subscribe_index_value()`, `subscribe_market_depth()`, `subscribe_fno_order_updates()`, `subscribe_equity_order_updates()`, `subscribe_fno_position_updates()`
 
+### Persistent Storage
+The MCP server exposes tools to store/retrieve raw JSON data in a persistent store (Azure Files share mounted at `/app/data` in production):
+
+- `store_data(key, data, overwrite=True)` - store raw JSON under a key
+- `get_data(key)` - retrieve stored JSON by key
+- `list_data()` - list all stored keys with metadata
+- `delete_data(key)` - delete stored data by key
+
+Keys must be 1-128 chars of `[A-Za-z0-9_.-]`. Data is stored as individual `.json` files under `/app/data/storage` (override with `MCP_STORAGE_DIR` env var).
+
 ## SDK Constants
 
 ```python

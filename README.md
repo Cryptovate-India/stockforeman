@@ -10,6 +10,7 @@ An MCP (Model Context Protocol) server for the [Groww](https://groww.in) trading
 - **Instruments**: Search and lookup trading instruments
 - **Margin**: Check available margin and calculate order margin requirements
 - **Live Feeds**: Subscribe to real-time price updates via WebSocket
+- **Persistent Storage**: Store and retrieve raw JSON data in the persistent store
 
 ## Installation
 
@@ -149,6 +150,14 @@ Add to your `.mcp.json` (project-level) or MCP client config:
 | `subscribe_order_updates` | Subscribe to order status updates |
 | `subscribe_position_updates` | Subscribe to position updates |
 
+### Persistent Storage
+| Tool | Description |
+|------|-------------|
+| `store_data` | Store raw JSON data under a key in the persistent store |
+| `get_data` | Retrieve stored JSON data by key |
+| `list_data` | List all stored data keys with metadata |
+| `delete_data` | Delete stored data by key |
+
 ## Usage Examples
 
 Once configured, you can interact with your trading account:
@@ -160,6 +169,9 @@ Once configured, you can interact with your trading account:
 - "Show me the historical data for NIFTY"
 - "How much margin do I have available?"
 - "Search for silver ETFs"
+- "Save this watchlist to persistent storage"
+- "What data have I stored?"
+- "Retrieve my saved analysis from yesterday"
 
 ## Supported Exchanges & Segments
 

@@ -230,6 +230,9 @@ class AdminApp:
     # API: routines
     # ------------------------------------------------------------------
     async def _list_routines(self, send):
+        if self.store is None:
+            await self._json(send, 200, {"routines": [], "scheduler_running": False})
+            return
         routines = self.store.list_routines()
         # Mask the token so it's not dumped in the UI list.
         for r in routines:
@@ -243,6 +246,10 @@ class AdminApp:
         await self._json(send, 200, {"routines": routines, "scheduler_running": running})
 
     async def _create_routine(self, receive, send):
+        if self.store is None:
+            await self._json(send, 503, {"error": "store still initializing, try again"})
+            return
+
         data = await self._read_json(receive)
         fields, err = self._validate_routine_payload(data)
         if err:
@@ -268,6 +275,9 @@ class AdminApp:
         await self._json(send, 200, {"ok": True, "routine_id": routine_id})
 
     async def _update_routine(self, routine_id: int, receive, send):
+        if self.store is None:
+            await self._json(send, 503, {"error": "store still initializing, try again"})
+            return
         if self.store.get_routine(routine_id) is None:
             await self._json(send, 404, {"error": "routine not found"})
             return
@@ -293,6 +303,9 @@ class AdminApp:
         await self._json(send, 200, {"ok": True})
 
     async def _delete_routine(self, routine_id: int, send):
+        if self.store is None:
+            await self._json(send, 503, {"error": "store still initializing, try again"})
+            return
         if self.store.get_routine(routine_id) is None:
             await self._json(send, 404, {"error": "routine not found"})
             return
@@ -305,6 +318,9 @@ class AdminApp:
         await self._json(send, 200, {"ok": True})
 
     async def _trigger_routine(self, routine_id: int, send):
+        if self.scheduler is None:
+            await self._json(send, 503, {"error": "scheduler still initializing, try again"})
+            return
         result = self.scheduler.fire_routine(routine_id, "manual")
         await self._json(send, 200, result)
 
@@ -312,6 +328,10 @@ class AdminApp:
     # API: runs
     # ------------------------------------------------------------------
     async def _list_runs(self, scope, send):
+        if self.store is None:
+            await self._json(send, 503, {"error": "store still initializing, try again"})
+            return
+
         qs = urllib.parse.parse_qs(scope.get("query_string", b"").decode())
         try:
             page = int(qs.get("page", ["0"])[0])
@@ -336,6 +356,10 @@ class AdminApp:
         await self._json(send, 200, result)
 
     async def _get_run(self, path, send):
+        if self.store is None:
+            await self._json(send, 503, {"error": "store still initializing, try again"})
+            return
+
         try:
             run_pk = int(path.rsplit("/", 1)[-1])
         except ValueError:
