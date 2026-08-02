@@ -12,7 +12,18 @@ auth for now, per requirements). Provides:
   POST /admin/api/routines/<id>/trigger -> manual run for a routine
   GET  /admin/api/runs            -> paginated run history
   GET  /admin/api/runs/<id>       -> single run detail
+
+Data browser (the MCP JSON document store, a SEPARATE SQLite file - see
+``growmcp.storage``):
+
+  GET    /admin/api/data/collections -> collections + counts + stats
+  GET    /admin/api/data/documents   -> paginated documents in a collection
+  GET    /admin/api/data/document    -> one document with its full payload
+  POST   /admin/api/data/document    -> create/replace a document (raw JSON)
+  DELETE /admin/api/data/document    -> delete one document
+  DELETE /admin/api/data/collection  -> delete every document in a collection
 """
+
 
 from __future__ import annotations
 
@@ -90,6 +101,11 @@ class AdminApp:
             return
         if path.startswith("/admin/api/runs/") and method == "GET":
             await self._get_run(path, send)
+            return
+
+        # Data browser (MCP JSON document store)
+        if path.startswith("/admin/api/data/"):
+            await self._route_data(scope, receive, send, path, method)
             return
 
         # Console page
@@ -347,9 +363,136 @@ class AdminApp:
             return
         await self._json(send, 200, run)
 
+    # ------------------------------------------------------------------
+    # API: data browser (MCP JSON document store)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _data_store():
+        """Return the shared MCP document store.
+
+        Imported lazily so the admin console still boots if the ``growmcp``
+        package is unavailable (e.g. someone runs the admin app standalone).
+        Because ``http_server`` hosts the MCP app and the admin app in the same
+        process, this is the *same* singleton the MCP tools write through, so
+        the single connection lock covers both readers and writers.
+        """
+        from growmcp.storage import get_data_store
+
+        return get_data_store()
+
+    async def _route_data(self, scope, receive, send, path: str, method: str):
+        try:
+            store = self._data_store()
+        except Exception as exc:  # pragma: no cover - defensive
+            await self._json(
+                send, 500, {"error": f"data store unavailable: {exc}"}
+            )
+            return
+
+        qs = urllib.parse.parse_qs(scope.get("query_string", b"").decode())
+
+        def q(name: str, default: str | None = None) -> str | None:
+            value = qs.get(name, [default])[0]
+            return value if value not in ("", None) else default
+
+        try:
+            if path == "/admin/api/data/collections" and method == "GET":
+                await self._json(
+                    send,
+                    200,
+                    {"collections": store.collections(), "stats": store.stats()},
+                )
+                return
+
+            if path == "/admin/api/data/documents" and method == "GET":
+                collection = q("collection")
+                if not collection:
+                    await self._json(send, 400, {"error": "collection is required"})
+                    return
+                try:
+                    page = max(0, int(q("page", "0")))
+                    page_size = max(1, min(int(q("page_size", "25")), 100))
+                except ValueError:
+                    page, page_size = 0, 25
+                result = store.list(
+                    collection=collection,
+                    key_prefix=q("key_prefix"),
+                    tag=q("tag"),
+                    limit=page_size,
+                    offset=page * page_size,
+                    include_values=False,
+                )
+                result["page"] = page
+                result["page_size"] = page_size
+                await self._json(send, 200, result)
+                return
+
+            if path == "/admin/api/data/document" and method == "GET":
+                collection, key = q("collection"), q("key")
+                if not collection or not key:
+                    await self._json(
+                        send, 400, {"error": "collection and key are required"}
+                    )
+                    return
+                doc = store.get(collection, key)
+                if doc is None:
+                    await self._json(send, 404, {"error": "document not found"})
+                    return
+                await self._json(send, 200, doc)
+                return
+
+            if path == "/admin/api/data/document" and method == "POST":
+                body = await self._read_json(receive)
+                collection = str(body.get("collection", "")).strip()
+                key = str(body.get("key", "")).strip()
+                if not collection or not key:
+                    await self._json(
+                        send, 400, {"error": "collection and key are required"}
+                    )
+                    return
+                if "data" not in body:
+                    await self._json(send, 400, {"error": "'data' is required"})
+                    return
+                result = store.put(
+                    collection=collection,
+                    data=body["data"],
+                    key=key,
+                    tags=body.get("tags"),
+                )
+                await self._json(send, 200, {"ok": True, **result})
+                return
+
+            if path == "/admin/api/data/document" and method == "DELETE":
+                collection, key = q("collection"), q("key")
+                if not collection or not key:
+                    await self._json(
+                        send, 400, {"error": "collection and key are required"}
+                    )
+                    return
+                await self._json(
+                    send, 200, {"ok": True, "deleted": store.delete(collection, key)}
+                )
+                return
+
+            if path == "/admin/api/data/collection" and method == "DELETE":
+                collection = q("collection")
+                if not collection:
+                    await self._json(send, 400, {"error": "collection is required"})
+                    return
+                count = store.delete_collection(collection)
+                await self._json(send, 200, {"ok": True, "deleted_count": count})
+                return
+        except Exception as exc:
+            # Validation failures from the store (bad names, oversized docs,
+            # malformed JSON) surface as a readable 400 rather than a 500.
+            await self._json(send, 400, {"error": str(exc)})
+            return
+
+        await self._json(send, 404, {"error": "not found"})
+
 
 # ---------------------------------------------------------------------------
-# Console HTML (single page, tabs: Dashboard + Settings)
+# Console HTML (single page, tabs: Dashboard + Settings + Data)
 # ---------------------------------------------------------------------------
 INDEX_HTML = """<!doctype html>
 <html lang="en">
@@ -365,6 +508,7 @@ INDEX_HTML = """<!doctype html>
   <nav>
     <button class="tab-btn active" data-tab="dashboard">Dashboard</button>
     <button class="tab-btn" data-tab="settings">Settings</button>
+    <button class="tab-btn" data-tab="data">Data</button>
   </nav>
 </header>
 
@@ -469,6 +613,59 @@ INDEX_HTML = """<!doctype html>
 
     <div id="routines-list"></div>
     <div id="scheduler-state" class="state"></div>
+  </section>
+
+  <!-- Data tab: browse the MCP JSON document store -->
+  <section id="tab-data" class="tab-panel">
+    <div class="settings-header">
+      <h2>Stored Data</h2>
+      <button id="btn-data-refresh" class="btn">Refresh</button>
+    </div>
+    <p class="hint">
+      Documents written by the MCP <code>store_data</code> tool. Stored in a
+      separate SQLite file from the scheduler settings.
+    </p>
+
+    <div id="data-stats" class="state"></div>
+
+    <div class="data-layout">
+      <aside class="data-sidebar">
+        <h3>Collections</h3>
+        <div id="collections-list"></div>
+      </aside>
+
+      <div class="data-main">
+        <div class="filters">
+          <label>Key prefix
+            <input type="text" id="data-filter-prefix" placeholder="e.g. 2026-02">
+          </label>
+          <label>Tag
+            <input type="text" id="data-filter-tag" placeholder="e.g. swing">
+          </label>
+          <button id="btn-data-apply" class="btn">Apply</button>
+          <button id="btn-data-wipe" class="btn btn-danger hidden">Delete collection</button>
+        </div>
+        <table id="data-table">
+          <thead>
+            <tr>
+              <th>Key</th>
+              <th>Tags</th>
+              <th>Ver</th>
+              <th>Size</th>
+              <th>Updated</th>
+              <th>Expires</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <div class="pagination">
+          <button id="btn-data-prev" class="btn">Prev</button>
+          <span id="data-page-info"></span>
+          <button id="btn-data-next" class="btn">Next</button>
+        </div>
+      </div>
+    </div>
   </section>
 </main>
 

@@ -56,11 +56,16 @@ CONTAINERAPP_NAME="${CONTAINERAPP_NAME:-groww-mcp}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 IMAGE="${ACR_NAME}.azurecr.io/growwmcp:${IMAGE_TAG}"
 
-# ---- Admin console persistence (Azure Files share) ----
-# Holds the SQLite DB (settings + run history) so it survives restarts/redeploys.
+# ---- Azure Files share (durable storage for both SQLite DBs) ----
+# Mounted at STORAGE_MOUNT_PATH. Note the DBs do not *run* there - see the
+# ATTACH_STORAGE comment further down for why, and growmcp/dbsync.py.
 STORAGE_ACCOUNT="${STORAGE_ACCOUNT:-growwmcpsa}"
 STORAGE_SHARE="${STORAGE_SHARE:-groww-admin-data}"
 STORAGE_MOUNT_PATH="${STORAGE_MOUNT_PATH:-/app/data}"
+
+# How often the local SQLite files are copied back to the share. This is also
+# the worst-case data-loss window if the container is killed ungracefully.
+DB_SNAPSHOT_INTERVAL_SECONDS="${DB_SNAPSHOT_INTERVAL_SECONDS:-10}"
 
 # ---- Static egress (NAT Gateway) networking ----
 # Gives the app a GUARANTEED fixed outbound IP to whitelist with Groww.
@@ -98,8 +103,7 @@ az acr build \
   --file "${REPO_ROOT}/deploy/Dockerfile" \
   "${REPO_ROOT}"
 
-# ---- Admin console persistence: Azure Storage account + Files share ----
-# Holds the SQLite DB (settings + run history) so it survives restarts/redeploys.
+# ---- Azure Storage account + Files share (created, mounted only if opted in) ----
 echo "==> Ensuring Azure Files share for admin data"
 az storage account show -n "${STORAGE_ACCOUNT}" -g "${AZURE_RESOURCE_GROUP}" -o none 2>/dev/null || \
   az storage account create \
@@ -190,7 +194,11 @@ if az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" -
       CLAUDE_ROUTINE_URL="${CLAUDE_ROUTINE_URL}" \
       CLAUDE_ROUTINE_TOKEN=secretref:claude-routine-token \
       ROUTINE_EXTRA_TEXT="${ROUTINE_EXTRA_TEXT}" \
-      ROUTINE_TIMEZONE="${ROUTINE_TIMEZONE}" -o none
+      ROUTINE_TIMEZONE="${ROUTINE_TIMEZONE}" \
+      MCP_DATA_DB_PATH="${STORAGE_MOUNT_PATH}/mcpdata.db" \
+      ADMIN_DB_PATH="${STORAGE_MOUNT_PATH}/admin.db" \
+      DB_SNAPSHOT_ENABLED=true \
+      DB_SNAPSHOT_INTERVAL_SECONDS="${DB_SNAPSHOT_INTERVAL_SECONDS}" -o none
 else
   echo "==> Creating container app"
   az containerapp create \
@@ -222,57 +230,98 @@ else
       CLAUDE_ROUTINE_URL="${CLAUDE_ROUTINE_URL}" \
       CLAUDE_ROUTINE_TOKEN=secretref:claude-routine-token \
       ROUTINE_EXTRA_TEXT="${ROUTINE_EXTRA_TEXT}" \
-      ROUTINE_TIMEZONE="${ROUTINE_TIMEZONE}" -o none
+      ROUTINE_TIMEZONE="${ROUTINE_TIMEZONE}" \
+      MCP_DATA_DB_PATH="${STORAGE_MOUNT_PATH}/mcpdata.db" \
+      ADMIN_DB_PATH="${STORAGE_MOUNT_PATH}/admin.db" \
+      DB_SNAPSHOT_ENABLED=true \
+      DB_SNAPSHOT_INTERVAL_SECONDS="${DB_SNAPSHOT_INTERVAL_SECONDS}" -o none
 fi
 
-# ---- Attach Azure Files storage volume (works for both create and update) ----
-# `az containerapp env storage set` registers the Azure Files share in the
-# Container Apps environment. Then we attach it to the app as a volume with a
-# mount path via a direct REST PATCH (the CLI's `--storage-mount` / `--yaml`
-# flags don't support partial updates in this extension version).
+# ---- Attach the Azure Files volume (durable storage) ----
+#
+# IMPORTANT: the SQLite databases do NOT run on this mount.
+#
+# SQLite cannot operate on Azure Files SMB - SMB does not honour the byte-range
+# locks it needs, so the first write fails with
+#     sqlite3.OperationalError: database is locked
+# and the container crash-loops. Verified in production on 2026-08-02: mounting
+# the share left a 0-byte admin.db behind, exactly the signature of SQLite
+# creating the file and then failing to write it.
+#
+# Plain file I/O on the same share works fine, so the app runs SQLite on local
+# disk and snapshots the .db files here instead (DB_SNAPSHOT_ENABLED above; see
+# src/growmcp/dbsync.py). This mount is therefore a snapshot target, not a live
+# database directory - which is what makes it safe to attach.
+#
+# Historical note: this used to be attached with a REST PATCH that *silently did
+# nothing* - ARM drops `template.volumes` on PATCH, and a partial container body
+# is rejected with `ContainerAppImageRequired`. Because the mount never actually
+# happened, admin.db was quietly ephemeral (routines + run history lost on every
+# restart) while the README claimed otherwise, and the SQLite/SMB problem stayed
+# hidden. Hence the explicit verification below.
+#
+# Set ATTACH_STORAGE=false to run without persistence (data lost on restart).
+ATTACH_STORAGE="${ATTACH_STORAGE:-true}"
 STORAGE_NAME="groww-admin-data"
+STORAGE_TYPE="${STORAGE_TYPE:-AzureFile}"
 
-az containerapp env storage set \
-  -n "${CONTAINERAPPS_ENV}" -g "${AZURE_RESOURCE_GROUP}" \
-  --storage-name "${STORAGE_NAME}" \
-  -a "${STORAGE_ACCOUNT}" \
-  -k "${STORAGE_KEY}" \
-  -f "${STORAGE_SHARE}" \
-  --access-mode ReadWrite -o none
-
-# Build the JSON patch only if the app doesn't already have the volume attached.
-HAS_VOLUME="$(az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" \
-  --query "properties.template.volumes[?name=='${STORAGE_NAME}'] | length(@)" -o tsv 2>/dev/null)"
-
-if [[ "${HAS_VOLUME}" == "0" || -z "${HAS_VOLUME}" ]]; then
-  APP_ID="$(az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" --query id -o tsv)"
-
-  az rest --method PATCH \
-    --url "https://management.azure.com${APP_ID}?api-version=2024-03-01" \
-    --body "{
-      \"properties\": {
-        \"template\": {
-          \"containers\": [
-            {
-              \"name\": \"${CONTAINERAPP_NAME}\",
-              \"volumeMounts\": [
-                {\"volumeName\": \"${STORAGE_NAME}\", \"mountPath\": \"${STORAGE_MOUNT_PATH}\"}
-              ]
-            }
-          ],
-          \"volumes\": [
-            {
-              \"name\": \"${STORAGE_NAME}\",
-              \"storageType\": \"AzureFile\",
-              \"storageName\": \"${STORAGE_NAME}\"
-            }
-          ]
-        }
-      }
-    }" -o none
-  echo "==> Storage volume attached to ${CONTAINERAPP_NAME}."
+if [[ "${ATTACH_STORAGE}" != "true" ]]; then
+  echo "==> Storage volume NOT attached (ATTACH_STORAGE=false)."
+  echo "    Data in ${STORAGE_MOUNT_PATH} is EPHEMERAL and lost on restart."
 else
-  echo "==> Storage volume already attached."
+  echo "==> Attaching storage volume (${STORAGE_TYPE})"
+
+  az containerapp env storage set \
+    -n "${CONTAINERAPPS_ENV}" -g "${AZURE_RESOURCE_GROUP}" \
+    --storage-name "${STORAGE_NAME}" \
+    -a "${STORAGE_ACCOUNT}" \
+    -k "${STORAGE_KEY}" \
+    -f "${STORAGE_SHARE}" \
+    --access-mode ReadWrite -o none
+
+  # Attach via `az containerapp update --yaml`, NOT a REST PATCH.
+  #
+  # ARM silently ignores `template.volumes` on PATCH (returns 200, changes
+  # nothing), so the volume never appears. The CLI's --yaml path applies the
+  # template correctly.
+  #
+  # `template.containers` is REPLACED wholesale, so the container object must be
+  # sent complete or env/resources/image are wiped. We therefore read the live
+  # container and only add volumeMounts to it. `imageType` is read-only on GET
+  # and rejected on write, so it is stripped.
+  HAS_VOLUME="$(az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" \
+    --query "length(properties.template.volumes[?name=='${STORAGE_NAME}'] || \`[]\`)" -o tsv 2>/dev/null || echo 0)"
+
+  if [[ "${HAS_VOLUME}" == "0" || -z "${HAS_VOLUME}" ]]; then
+    SPEC_FILE="$(mktemp -t acaspec).json"
+    az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" -o json \
+      | jq --arg name "${STORAGE_NAME}" \
+           --arg mount "${STORAGE_MOUNT_PATH}" \
+           --arg stype "${STORAGE_TYPE}" \
+        '{properties:{template:{
+            containers: [ (.properties.template.containers[0]
+                            | del(.imageType))
+                          + {volumeMounts: [{volumeName:$name, mountPath:$mount}]} ],
+            volumes:    [ {name:$name, storageType:$stype, storageName:$name} ],
+            scale:      {minReplicas:1, maxReplicas:1}
+        }}}' > "${SPEC_FILE}"
+
+    az containerapp update \
+      -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" \
+      --yaml "${SPEC_FILE}" -o none
+    rm -f "${SPEC_FILE}"
+
+    # Verify it actually applied - the old REST PATCH failed silently here.
+    ATTACHED="$(az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" \
+      --query "length(properties.template.volumes[?name=='${STORAGE_NAME}'] || \`[]\`)" -o tsv 2>/dev/null || echo 0)"
+    if [[ "${ATTACHED}" == "0" ]]; then
+      echo "ERROR: storage volume was NOT attached (ARM ignored the template)." >&2
+      exit 1
+    fi
+    echo "==> Storage volume attached to ${CONTAINERAPP_NAME}."
+  else
+    echo "==> Storage volume already attached."
+  fi
 fi
 
 FQDN="$(az containerapp show -n "${CONTAINERAPP_NAME}" -g "${AZURE_RESOURCE_GROUP}" --query properties.configuration.ingress.fqdn -o tsv)"
@@ -291,8 +340,17 @@ echo ""
 echo "  Health check:"
 echo "    curl https://${FQDN}/health"
 echo ""
-echo "  Admin console (manage scheduler + run history):"
+echo "  Admin console (manage scheduler + run history + stored data):"
 echo "    https://${FQDN}/admin"
+echo ""
+if [[ "${ATTACH_STORAGE}" == "true" ]]; then
+echo "  Storage: PERSISTENT (snapshot every ${DB_SNAPSHOT_INTERVAL_SECONDS}s to"
+echo "    ${STORAGE_ACCOUNT}/${STORAGE_SHARE}). An ungraceful kill can lose up to"
+echo "    ${DB_SNAPSHOT_INTERVAL_SECONDS}s of writes; a graceful stop loses nothing."
+else
+echo "  !! Data is EPHEMERAL - routines, run history and stored documents are"
+echo "     LOST on restart/redeploy (ATTACH_STORAGE=false)."
+fi
 echo ""
 echo "  Add to Claude.ai (Settings -> Connectors -> Add custom connector):"
 echo "    URL:  https://${FQDN}/mcp        <-- plain URL, NO ?token"

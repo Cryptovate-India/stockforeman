@@ -41,6 +41,38 @@ def tool_name(param: type) -> return_type:
     # Implementation
 ```
 
+### Data Storage Layer
+
+`src/growmcp/storage.py` is a standalone SQLite-backed JSON document store used
+by the `store_data` / `get_data` / ... tools in `src/growmcp/tools/storage.py`.
+It has **no Groww dependency** and is deliberately kept in a separate DB file
+from the admin console's `admin.db`.
+
+```python
+from growmcp.storage import get_data_store
+store = get_data_store()                  # singleton, path from MCP_DATA_DB_PATH
+store.put("trade_journal", key="2024-01-15", data={...}, tags=["nifty"])
+store.get("trade_journal", "2024-01-15")
+store.query("trade_journal", json_path="$.symbol", equals="INFY")
+store.collections()
+```
+
+Key points when editing:
+- Documents are keyed by `(collection, key)`; `collection`/`key` are validated
+  against `^[A-Za-z0-9._:-]{1,128}$` before touching SQL.
+- `query()` builds a `json_extract(data, ?)` predicate — the path is
+  pattern-validated and all values are bound parameters, never interpolated.
+- **Do not enable WAL**: WAL needs a shared-memory file that Azure Files (SMB)
+  doesn't support, and the snapshotter would have to copy the side files too.
+  The store uses `journal_mode=TRUNCATE` + `busy_timeout` + a module-level
+  `threading.Lock`.
+- **SQLite never runs on the SMB share itself.** `MCP_DATA_DB_PATH` is the
+  *durable* path; `growmcp/dbsync.py` restores it to local disk at startup, runs
+  SQLite there, and snapshots back periodically. Keep it that way — pointing
+  SQLite straight at `/app/data` reproduces the `database is locked` crash-loop.
+- Limits (`MCP_DATA_MAX_DOC_BYTES`, `MCP_DATA_MAX_DOCS`, `limit` capped at 500)
+  exist to protect the model's context window — keep them when adding tools.
+
 ### Groww SDK Authentication
 
 Two authentication methods:
@@ -127,3 +159,35 @@ Live feed: max 1000 concurrent subscriptions.
 | 1 hour | 150 days | Last 3 months |
 | 1 day | 1080 days | Full history |
 | 1 week | No limit | Full history |
+
+## Data Storage Tools
+
+Generic JSON document store for persisting state across sessions (trade
+journals, watchlists, strategy notes). Backed by `src/growmcp/storage.py`.
+
+| Tool | Signature (key args) |
+|------|----------------------|
+| `store_data` | `(collection, data, key?, tags?, ttl_seconds?)` — create/replace |
+| `get_data` | `(collection, key)` |
+| `list_data` | `(collection, key_prefix?, tag?, limit?, offset?, include_data?)` |
+| `query_data` | `(collection, json_path, equals?/contains?, limit?)` |
+| `update_data` | `(collection, key, data, merge?)` — never creates |
+| `delete_data` | `(collection, key)` |
+| `delete_collection` | `(collection, confirm=True)` |
+| `list_collections` | `()` — call first to discover existing data |
+
+Config: `MCP_DATA_DB_PATH` (default `/app/data/mcpdata.db`, falls back to
+`~/.growmcp/mcpdata.db`), `MCP_DATA_MAX_DOC_BYTES`, `MCP_DATA_MAX_DOCS`.
+
+Every tool returns a JSON string and reports failures as
+`{"ok": false, "error": "..."}` rather than raising, so the model can recover.
+
+> **This store is durable.** In the Azure deployment it is backed by an Azure
+> Files share, so documents survive restarts and redeploys. SQLite runs on local
+> disk and is snapshotted to the share every 10s (see `src/growmcp/dbsync.py`),
+> so an ungraceful kill can lose at most the last ~10s of writes; a normal
+> restart loses nothing.
+>
+> Still call `list_collections` at the start of a session to see what exists,
+> rather than assuming a particular collection or key is present.
+

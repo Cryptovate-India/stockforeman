@@ -10,7 +10,7 @@ it to Claude.ai (Pro) as a custom connector.
 |---|---|
 | `http_server.py` | Runs the FastMCP server over **Streamable HTTP** with a bearer-token guard |
 | `routine_scheduler.py` | In-process background worker that fires a Claude Code Routine on a schedule |
-| `admin/` | Admin console: SQLite store, API routes, and static UI (Dashboard + Settings) |
+| `admin/` | Admin console: SQLite store, API routes, and static UI (Dashboard + Settings + Data) |
 | `Dockerfile` | Builds the remote HTTP image (build context = repo root) |
 | `deploy.sh` | One-shot deploy: ACR build + Container Apps create/update |
 | `.env.example` | Template for credentials + Azure settings (copy to `.env`) |
@@ -171,9 +171,66 @@ redeploying**.
   Dashboard's routine selector.
 
 ### Persistence
-Routines and run history are stored in a SQLite DB at `/app/data/admin.db`,
-backed by an **Azure Files share** mounted into the container. This means your
-routine configs and run history **survive restarts and redeploys**.
+
+Routine configs, run history and everything written by the MCP data-storage
+tools **survive restarts and redeploys**, backed by the Azure Files share
+`groww-admin-data` mounted at `/app/data`.
+
+Two separate SQLite databases are used — `admin.db` (routines + run history) and
+`mcpdata.db` (LLM documents, override with `MCP_DATA_DB_PATH`). Keeping them
+apart means LLM writes never contend for the same write lock as the scheduler,
+and operational config can be reset without touching user data. See
+[Data storage tools](#data-storage-tools).
+
+#### How it works: snapshots, not a live DB on the share
+
+**SQLite cannot run directly on Azure Files SMB.** SMB doesn't honour the
+byte-range locks SQLite needs, so the first write fails with
+`sqlite3.OperationalError: database is locked` and the container crash-loops.
+Confirmed in production — mounting the share left a **0-byte `admin.db`**
+behind, the exact signature of SQLite creating the file then failing to write.
+
+Plain file I/O on the same share works fine. So `src/growmcp/dbsync.py` runs
+SQLite on the container's **local disk** (`/tmp/growmcp-db`) and copies the `.db`
+files to the share:
+
+| When | What happens |
+|---|---|
+| **Startup** | Copy share → local, so the app resumes from the last snapshot |
+| **Every `DB_SNAPSHOT_INTERVAL_SECONDS`** | If the DB changed, copy local → share |
+| **Shutdown** | One final copy, so a graceful stop loses nothing |
+
+Snapshots use SQLite's online backup API into a local temp file (consistent even
+mid-write), then a plain byte copy plus atomic rename onto the share. Change
+detection uses `Connection.total_changes`, so no write path needs to call into
+the sync layer.
+
+**Trade-off:** an *ungraceful* kill can lose up to
+`DB_SNAPSHOT_INTERVAL_SECONDS` (default 10s) of writes. A graceful stop, restart
+or redeploy loses nothing. For routine config and LLM notes that's a fair trade
+for keeping ordinary SQLite semantics — indexes and `json_extract` queries all
+still work. If you need zero-loss durability, move to Azure Files **NFS**
+(Premium FileStorage, real POSIX locking, run `STORAGE_TYPE=NfsAzureFile`) or a
+managed Postgres.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `DB_SNAPSHOT_ENABLED` | `true` in Azure | When false, SQLite writes straight to its path (local/stdio behaviour). |
+| `DB_SNAPSHOT_INTERVAL_SECONDS` | `10` | Snapshot cadence, and the worst-case loss window. |
+| `DB_SNAPSHOT_LOCAL_DIR` | `/tmp/growmcp-db` | Where SQLite actually runs. |
+
+> **History:** this README previously claimed data survived restarts while it
+> silently did not. The old `deploy.sh` attached the volume with an ARM REST
+> `PATCH`, which **discards `template.volumes`** — the mount was a no-op, so
+> `admin.db` was ephemeral and the SQLite/SMB problem stayed hidden. `deploy.sh`
+> now uses `az containerapp update --yaml` and **verifies** the volume attached,
+> failing loudly if not.
+
+### Data tab
+The **Data** tab browses everything the MCP `store_data` tool has saved:
+collections in the sidebar, documents in a filterable/paged table (by key
+prefix or tag), "View" to inspect the raw JSON, and delete for a single
+document or a whole collection.
 
 ### Access
 ```
@@ -182,6 +239,54 @@ https://<fqdn>/admin
 
 > **Note:** The admin console is currently **unauthenticated** (per requirements).
 > Before exposing it publicly, add auth (e.g. an admin bearer token or IP allowlist).
+
+---
+
+## Data storage tools
+
+The MCP server exposes a generic **JSON document store** so Claude can keep
+state across sessions (trade journals, watchlists, strategy notes, analysis
+output). Data is stored **raw** — no schema is imposed.
+
+| Tool | Purpose |
+|---|---|
+| `store_data` | Create/replace a document. Auto-generates a key if omitted. Supports `tags` and `ttl_seconds`. |
+| `get_data` | Fetch one document by `collection` + `key`. |
+| `list_data` | List a collection (metadata only by default), filter by `key_prefix` / `tag`, paged. |
+| `query_data` | Find documents by a field inside the JSON, e.g. `json_path="$.symbol"` with `equals`/`contains`. |
+| `update_data` | Update an existing document; `merge=True` shallow-merges top-level fields. Never creates. |
+| `delete_data` | Delete one document. |
+| `delete_collection` | Wipe a whole collection (requires `confirm=True`). |
+| `list_collections` | Discover what's stored — call this at the start of a session. |
+
+**Model:** documents are keyed by `(collection, key)`. A *collection* is just a
+namespace (`trade_journal`, `watchlist`, ...). Documents are versioned
+(`version` increments on each write) and carry `created_at` / `updated_at`.
+
+### Config
+
+| Variable | Default | Notes |
+|---|---|---|
+| `MCP_DATA_DB_PATH` | `/app/data/mcpdata.db` | **Durable** location of the SQLite file. In Azure, SQLite actually runs in `/tmp/growmcp-db` and is snapshotted here (see [Persistence](#persistence)). Falls back to `~/.growmcp/mcpdata.db` for local stdio runs. |
+| `MCP_DATA_MAX_DOC_BYTES` | `262144` | Max serialized size of a single document. |
+| `MCP_DATA_MAX_DOCS` | `10000` | Max documents per collection. |
+
+### Design notes
+- **Separate SQLite file from `admin.db`.** SQLite locks are per-file, so LLM
+  writes and scheduler writes never contend. It also means the scheduler's
+  destructive migration path can never touch user data.
+- **Runs on local disk, snapshotted to the share.** SQLite can't run on Azure
+  Files SMB at all, so `dbsync.py` keeps the live DB on local disk and copies it
+  to the share. See [Persistence](#persistence).
+- **No WAL.** SMB doesn't support the shared-memory mmap WAL needs, and the
+  snapshot would have to copy the side files too, so the store uses a `TRUNCATE`
+  rollback journal plus a process-wide lock and `busy_timeout`.
+- **Injection-safe queries.** `query_data`'s `json_path` is validated against a
+  strict pattern and comparison values are always bound as SQL parameters.
+- **Guard rails.** Size/count limits and a `limit` cap of 500 keep a single tool
+  call from blowing up the model's context window.
+
+Browse and manage everything through the admin console's **Data** tab.
 
 ---
 

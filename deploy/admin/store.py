@@ -14,6 +14,8 @@ import threading
 import time
 from typing import Any
 
+from growmcp.dbsync import open_synced_db
+
 DEFAULT_DB_PATH = "/app/data/admin.db"
 
 DEFAULT_TIMEZONE = "Asia/Kolkata"
@@ -26,13 +28,26 @@ class Store:
     def __init__(self, db_path: str | None = None):
         self.db_path = db_path or os.environ.get("ADMIN_DB_PATH", DEFAULT_DB_PATH)
         os.makedirs(os.path.dirname(self.db_path) or ".", exist_ok=True)
+
+        # `db_path` is the DURABLE location (an Azure Files share in prod).
+        # SQLite can't run on SMB, so when snapshotting is enabled we restore
+        # that file to local disk, run SQLite there, and copy it back
+        # periodically. See growmcp/dbsync.py for the full rationale.
+        working_path, self._snapshot = open_synced_db(self.db_path)
+        self.working_path = working_path
+
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(working_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._init_schema()
             self._migrate_runs()
             self._seed_default_routine()
+
+        # Only start snapshotting once the schema, migration and seeding have
+        # settled, so we never publish a half-initialized database to the share.
+        if self._snapshot is not None:
+            self._snapshot.start(self._conn, self._lock)
 
     # ------------------------------------------------------------------
     # Schema
@@ -348,5 +363,9 @@ class Store:
             return dict(row) if row else None
 
     def close(self) -> None:
+        # Final snapshot first: a graceful stop must not lose the writes made
+        # since the last periodic tick.
+        if self._snapshot is not None:
+            self._snapshot.close()
         with self._lock:
             self._conn.close()

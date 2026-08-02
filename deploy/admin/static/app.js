@@ -19,6 +19,7 @@
         loadRoutines().then(loadRuns);
       }
       if (btn.dataset.tab === "settings") loadSettings();
+      if (btn.dataset.tab === "data") loadCollections();
     });
   });
 
@@ -323,6 +324,188 @@
     }
   }
 
+  // ---- Data: MCP JSON document store ----
+  let dataCollection = null;
+  let dataPage = 0;
+  const dataPageSize = 25;
+
+  const dataTbody = document.querySelector("#data-table tbody");
+  const dataPageInfo = document.getElementById("data-page-info");
+  const dataStats = document.getElementById("data-stats");
+  const collectionsList = document.getElementById("collections-list");
+  const btnWipe = document.getElementById("btn-data-wipe");
+
+  function fmtBytes(n) {
+    if (n == null) return "-";
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  async function loadCollections() {
+    try {
+      const resp = await fetch("/admin/api/data/collections");
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "failed to load");
+
+      const s = data.stats || {};
+      dataStats.textContent =
+        `${s.documents || 0} documents across ${s.collections || 0} collections · ` +
+        `${fmtBytes(s.total_value_bytes)} of JSON · db ${fmtBytes(s.db_file_bytes)} · ${s.db_path || ""}`;
+
+      const cols = data.collections || [];
+      if (!cols.length) {
+        collectionsList.innerHTML =
+          '<p class="hint">No data stored yet. Ask Claude to save something with the store_data tool.</p>';
+        dataTbody.innerHTML = "";
+        dataPageInfo.textContent = "";
+        btnWipe.classList.add("hidden");
+        dataCollection = null;
+        return;
+      }
+
+      collectionsList.innerHTML = cols
+        .map(
+          (c) => `
+        <button class="collection-item${c.collection === dataCollection ? " active" : ""}"
+                data-collection="${esc(c.collection)}">
+          <span class="collection-name">${esc(c.collection)}</span>
+          <span class="collection-meta">${c.document_count} docs · ${fmtBytes(c.total_bytes)}</span>
+        </button>`
+        )
+        .join("");
+
+      collectionsList.querySelectorAll(".collection-item").forEach((el) => {
+        el.addEventListener("click", () => selectCollection(el.dataset.collection));
+      });
+
+      // Keep the current selection if it still exists, else pick the first.
+      const stillThere = cols.some((c) => c.collection === dataCollection);
+      selectCollection(stillThere ? dataCollection : cols[0].collection);
+    } catch (err) {
+      dataStats.textContent = "Error: " + err.message;
+    }
+  }
+
+  function selectCollection(name) {
+    dataCollection = name;
+    dataPage = 0;
+    collectionsList.querySelectorAll(".collection-item").forEach((el) => {
+      el.classList.toggle("active", el.dataset.collection === name);
+    });
+    btnWipe.classList.remove("hidden");
+    loadDocuments();
+  }
+
+  async function loadDocuments() {
+    if (!dataCollection) return;
+    const params = new URLSearchParams({
+      collection: dataCollection,
+      page: dataPage,
+      page_size: dataPageSize,
+    });
+    const prefix = document.getElementById("data-filter-prefix").value.trim();
+    const tag = document.getElementById("data-filter-tag").value.trim();
+    if (prefix) params.set("key_prefix", prefix);
+    if (tag) params.set("tag", tag);
+
+    try {
+      const resp = await fetch("/admin/api/data/documents?" + params.toString());
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "failed to load");
+
+      const docs = data.documents || [];
+      dataTbody.innerHTML = docs.length
+        ? docs
+            .map(
+              (d) => `
+        <tr>
+          <td><code>${esc(d.key)}</code></td>
+          <td>${(d.tags || []).map((t) => badge("scheduled", t)).join(" ")}</td>
+          <td>${d.version}</td>
+          <td>${fmtBytes(d.size_bytes)}</td>
+          <td>${fmtTime(d.updated_at)}</td>
+          <td>${d.expires_at ? fmtTime(d.expires_at) : "-"}</td>
+          <td class="row-actions">
+            <button class="btn btn-sm" data-view="${esc(d.key)}">View</button>
+            <button class="btn btn-sm btn-danger" data-del="${esc(d.key)}">Delete</button>
+          </td>
+        </tr>`
+            )
+            .join("")
+        : '<tr><td colspan="7">No documents match these filters.</td></tr>';
+
+      dataTbody.querySelectorAll("[data-view]").forEach((btn) => {
+        btn.addEventListener("click", () => viewDocument(btn.dataset.view));
+      });
+      dataTbody.querySelectorAll("[data-del]").forEach((btn) => {
+        btn.addEventListener("click", () => deleteDocument(btn.dataset.del));
+      });
+
+      const total = data.total || 0;
+      const from = total ? dataPage * dataPageSize + 1 : 0;
+      const to = Math.min((dataPage + 1) * dataPageSize, total);
+      dataPageInfo.textContent = `${from}-${to} of ${total}`;
+      document.getElementById("btn-data-prev").disabled = dataPage === 0;
+      document.getElementById("btn-data-next").disabled = to >= total;
+    } catch (err) {
+      dataTbody.innerHTML = `<tr><td colspan="7">Error: ${esc(err.message)}</td></tr>`;
+    }
+  }
+
+  async function viewDocument(key) {
+    const params = new URLSearchParams({ collection: dataCollection, key });
+    const resp = await fetch("/admin/api/data/document?" + params.toString());
+    const data = await resp.json();
+    if (!resp.ok) {
+      openModal(data.error || "failed to load", "Error");
+      return;
+    }
+    openModal(JSON.stringify(data.data, null, 2), `${dataCollection} / ${key}`);
+  }
+
+  async function deleteDocument(key) {
+    if (!confirm(`Delete "${key}" from "${dataCollection}"?`)) return;
+    const params = new URLSearchParams({ collection: dataCollection, key });
+    const resp = await fetch("/admin/api/data/document?" + params.toString(), {
+      method: "DELETE",
+    });
+    if (resp.ok) loadCollections();
+  }
+
+  document.getElementById("btn-data-refresh").addEventListener("click", loadCollections);
+  document.getElementById("btn-data-apply").addEventListener("click", () => {
+    dataPage = 0;
+    loadDocuments();
+  });
+  document.getElementById("btn-data-prev").addEventListener("click", () => {
+    if (dataPage > 0) {
+      dataPage--;
+      loadDocuments();
+    }
+  });
+  document.getElementById("btn-data-next").addEventListener("click", () => {
+    dataPage++;
+    loadDocuments();
+  });
+  btnWipe.addEventListener("click", async () => {
+    if (!dataCollection) return;
+    if (
+      !confirm(
+        `Delete ALL documents in "${dataCollection}"? This cannot be undone.`
+      )
+    )
+      return;
+    const params = new URLSearchParams({ collection: dataCollection });
+    const resp = await fetch("/admin/api/data/collection?" + params.toString(), {
+      method: "DELETE",
+    });
+    if (resp.ok) {
+      dataCollection = null;
+      loadCollections();
+    }
+  });
+
   // ---- Modal ----
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
@@ -337,7 +520,9 @@
   `;
   document.body.appendChild(overlay);
 
-  function openModal(text) {
+  function openModal(text, title) {
+    overlay.querySelector(".modal-header h3").textContent =
+      title || "Response payload";
     overlay.querySelector(".modal-body").textContent = text;
     overlay.classList.add("open");
   }
