@@ -129,6 +129,14 @@ feed.unsubscribe_ltp(instruments_list)
 
 Additional feeds: `subscribe_index_value()`, `subscribe_market_depth()`, `subscribe_fno_order_updates()`, `subscribe_equity_order_updates()`, `subscribe_fno_position_updates()`
 
+### Analysis & F&O
+- `get_greeks(exchange, underlying, trading_symbol, expiry)` - Greeks for a specific option
+- `get_option_chain(exchange, underlying, expiry_date)` - Full option chain with Greeks
+- `get_contracts(exchange, underlying_symbol, expiry_date)` - F&O contracts for a symbol
+- `get_expiries(exchange, underlying_symbol, year?, month?)` - Expiry dates for a symbol
+- `get_user_profile()` - User profile details
+- `get_historical_candles(exchange, segment, groww_symbol, start_time, end_time, candle_interval)` - V2 bulk candles
+
 ## SDK Constants
 
 ```python
@@ -159,6 +167,20 @@ Live feed: max 1000 concurrent subscriptions.
 | 1 hour | 150 days | Last 3 months |
 | 1 day | 1080 days | Full history |
 | 1 week | No limit | Full history |
+
+## Additional Tool Modules
+
+The MCP server exposes tools from these modules:
+
+| Module | Tools |
+|--------|-------|
+| `analysis.py` | `get_greeks_for_contract`, `aggregate_greeks`, `get_oi_analysis`, `get_atm_straddle`, `get_options_payoff` |
+| `indicators.py` | `get_technical_indicators`, `detect_candlestick_patterns` |
+| `screener.py` | `screen_etfs`, `screen_fundamental_signals`, `screen_technical_signals` |
+| `fno.py` | `get_fno_expiries`, `get_fno_contracts`, `get_filtered_fno_data` |
+| `market_info.py` | `get_ipo_details`, `get_ipo_listings`, `get_trending_stocks` |
+| `profile.py` | `get_user_profile`, `get_mf_details` |
+| `utils.py` | `compute_numbers` |
 
 ## Data Storage Tools
 

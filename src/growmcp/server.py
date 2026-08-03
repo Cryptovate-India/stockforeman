@@ -9,6 +9,13 @@ from .tools.instruments import register_instrument_tools
 from .tools.margin import register_margin_tools
 from .tools.feeds import register_feed_tools
 from .tools.storage import register_storage_tools
+from .tools.analysis import register_analysis_tools
+from .tools.indicators import register_indicator_tools
+from .tools.screener import register_screener_tools
+from .tools.fno import register_fno_tools
+from .tools.market_info import register_market_info_tools
+from .tools.profile import register_profile_tools
+from .tools.utils import register_utils_tools
 
 # Initialize the MCP server
 mcp = FastMCP(
@@ -23,6 +30,12 @@ mcp = FastMCP(
     - Instruments: Search and lookup trading instruments
     - Margin: Check available margin and calculate order margin requirements
     - Live Feeds: Subscribe to real-time price updates via WebSocket
+    - Analysis: Greeks, OI analysis, ATM straddle, options payoff
+    - Technical Indicators: SMA, EMA, RSI, MACD, Bollinger Bands, candlestick patterns
+    - Screening: ETFs, fundamental signals, technical signals
+    - F&O: Expiries, contracts, filtered option chain data
+    - Market Info: IPO details, trending stocks
+    - Profile: User profile, mutual fund details
     - Data Storage: Persist arbitrary JSON documents that survive across
       sessions (trade journals, watchlists, strategy notes, analysis output).
       Call list_collections() at the start of a session to see what you
@@ -43,6 +56,13 @@ register_instrument_tools(mcp)
 register_margin_tools(mcp)
 register_feed_tools(mcp)
 register_storage_tools(mcp)
+register_analysis_tools(mcp)
+register_indicator_tools(mcp)
+register_screener_tools(mcp)
+register_fno_tools(mcp)
+register_market_info_tools(mcp)
+register_profile_tools(mcp)
+register_utils_tools(mcp)
 
 
 def main():

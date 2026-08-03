@@ -149,6 +149,49 @@ Add to your `.mcp.json` (project-level) or MCP client config:
 | `subscribe_order_updates` | Subscribe to order status updates |
 | `subscribe_position_updates` | Subscribe to position updates |
 
+### Analysis
+| Tool | Description |
+|------|-------------|
+| `get_greeks_for_contract` | Load Greeks for a specific F&O contract |
+| `aggregate_greeks` | Aggregate Greeks across all strikes for a symbol |
+| `get_oi_analysis` | Open Interest analysis with PCR and max OI strikes |
+| `get_atm_straddle` | ATM straddle cost and break-even points |
+| `get_options_payoff` | Options payoff instructions and table |
+
+### Technical Indicators
+| Tool | Description |
+|------|-------------|
+| `get_technical_indicators` | Calculate SMA, EMA, RSI, MACD, Bollinger Bands |
+| `detect_candlestick_patterns` | Detect Doji, Hammer, Engulfing, Star patterns |
+
+### Screening
+| Tool | Description |
+|------|-------------|
+| `screen_etfs` | Screen ETFs on NSE/BSE |
+| `screen_fundamental_signals` | Screen fundamental signals for a stock |
+| `screen_technical_signals` | Screen technical signals for a stock |
+
+### F&O
+| Tool | Description |
+|------|-------------|
+| `get_fno_expiries` | Get F&O expiry dates for a symbol |
+| `get_fno_contracts` | Get F&O contracts for a symbol and expiry |
+| `get_filtered_fno_data` | Fetch filtered F&O option chain data |
+
+### Market Information
+| Tool | Description |
+|------|-------------|
+| `get_ipo_details` | Get details of a specific IPO |
+| `get_ipo_listings` | Fetch recent IPO listings |
+| `get_trending_stocks` | Fetch trending stocks |
+
+### Profile & Utilities
+| Tool | Description |
+|------|-------------|
+| `get_user_profile` | Get current user's profile |
+| `get_mf_details` | Fetch mutual fund details |
+| `compute_numbers` | Compute mathematical expressions |
+
 ## Usage Examples
 
 Once configured, you can interact with your trading account:
