@@ -12,8 +12,11 @@ it to Claude.ai (Pro) as a custom connector.
 | `routine_scheduler.py` | In-process background worker that fires a Claude Code Routine on a schedule |
 | `admin/` | Admin console: SQLite store, API routes, and static UI (Dashboard + Settings + Data) |
 | `Dockerfile` | Builds the remote HTTP image (build context = repo root) |
-| `deploy.sh` | One-shot deploy: ACR build + Container Apps create/update |
-| `.env.example` | Template for credentials + Azure settings (copy to `.env`) |
+| `deploy.sh` | Deploys the **Navodit** environment: ACR build + Container Apps create/update |
+| `deploy-harit.sh` | Deploys the **Harit** environment (separate resources, same image) |
+| `deploy-all.sh` | Deploys **both** environments: build once, then Navodit + Harit |
+| `.env.example` | Template for Navodit's credentials + Azure settings (copy to `.env`) |
+| `.env.harit.example` | Template for Harit's credentials + Azure settings (copy to `.env.harit`) |
 
 
 ## Why the wrapper?
@@ -64,6 +67,9 @@ curl -i http://localhost:8080/mcp            # -> 401 unauthorized (no token)
 
 ## 3. Deploy
 
+Deploy the **Navodit** environment (unchanged behavior; this is the environment
+already live today with its existing egress IP, URL, and tokens):
+
 ```bash
 ./deploy/deploy.sh
 ```
@@ -73,7 +79,63 @@ The script prints your endpoint at the end, e.g.:
 https://groww-mcp.<hash>.centralindia.azurecontainerapps.io/mcp
 ```
 
-## 4. Add to Claude (Pro)
+## 4. Multi-environment: Navodit + Harit
+
+The repo supports **two independent environments** — **Navodit** and **Harit**.
+Both run the **exact same image** (`growwmcp:latest` from the shared ACR), but
+each has its own:
+
+- **Groww account** — different `GROWW_TOTP_TOKEN` / `GROWW_TOTP_SECRET`
+- **Claude account** — different `CLAUDE_ROUTINE_TOKEN` / `CLAUDE_ROUTINE_URL`
+- **MCP bearer token** — different `MCP_BEARER_TOKEN`
+- **Static egress IP** — each environment has its own Public IP + NAT Gateway;
+  whitelist **both** IPs with Groww
+- **Storage** — separate Azure Storage account + Files share per environment
+- **Endpoint / URL** — separate Container App + FQDN per environment
+
+Navodit's existing deployment is **not modified** by adding Harit — same egress
+IP, same URL, same tokens, same everything.
+
+### Config files
+
+| Environment | Config file | Template |
+|---|---|---|
+| Navodit | `deploy/.env` | `deploy/.env.example` |
+| Harit | `deploy/.env.harit` | `deploy/.env.harit.example` |
+
+```bash
+cp deploy/.env.example     deploy/.env         # Navodit (existing, already filled)
+cp deploy/.env.harit.example deploy/.env.harit # Harit (fill in Harit's values)
+```
+
+Fill in Harit's real values in `deploy/.env.harit`:
+- `GROWW_TOTP_TOKEN`, `GROWW_TOTP_SECRET` — **Harit's** Groww Trade API credentials
+- `MCP_BEARER_TOKEN` — generate with `openssl rand -hex 32`
+- `CLAUDE_ROUTINE_TOKEN` — **Harit's** `sk-ant-oat01-...` token
+
+Both files are gitignored — never commit them.
+
+### Deploy commands
+
+```bash
+# Deploy ONLY Navodit (exactly as before)
+./deploy/deploy.sh
+
+# Deploy ONLY Harit (builds image + deploys Harit)
+./deploy/deploy-harit.sh
+
+# Deploy ONLY Harit (skip rebuild — reuse image already in ACR)
+./deploy/deploy-harit.sh --skip-build
+
+# Deploy BOTH (deploy.sh builds the image once, then Harit reuses it)
+./deploy/deploy-all.sh
+```
+
+After deploying Harit the script prints Harit's **new static egress IP** and
+MCP endpoint — add that IP to the Groww whitelist for Harit's Groww account.
+Navodit's IP and endpoint are unchanged.
+
+## 5. Add to Claude (Pro)
 
 1. Claude.ai → **Settings → Connectors → Add custom connector**
 2. Name: `Groww`
@@ -84,7 +146,7 @@ https://groww-mcp.<hash>.centralindia.azurecontainerapps.io/mcp
 
 ---
 
-## Background worker: Claude Pro routine trigger
+## 6. Background worker: Claude Pro routine trigger
 
 The same container also runs an **in-process background worker**
 (`routine_scheduler.py`) that fires a Claude Code Routine on a schedule — no
@@ -140,7 +202,7 @@ az containerapp logs show -n groww-mcp -g groww-mcp-rg --follow | grep -i routin
 
 ---
 
-## Admin console
+## 7. Admin console
 
 The same container also serves an **admin console** at `/admin` (no auth for now)
 that lets you manage the routine scheduler and inspect run history **without
@@ -242,7 +304,7 @@ https://<fqdn>/admin
 
 ---
 
-## Data storage tools
+## 8. Data storage tools
 
 The MCP server exposes a generic **JSON document store** so Claude can keep
 state across sessions (trade journals, watchlists, strategy notes, analysis
@@ -290,7 +352,7 @@ Browse and manage everything through the admin console's **Data** tab.
 
 ---
 
-## Notes & caveats
+## 9. Notes & caveats
 
 
 - **Always-on:** `min-replicas=1`, `max-replicas=1`. MCP sessions are stateful, so we
@@ -304,8 +366,16 @@ Browse and manage everything through the admin console's **Data** tab.
   note those require daily re-approval on Groww.
 - **Logs:** `az containerapp logs show -n groww-mcp -g groww-mcp-rg --follow`
 
-## Tear down
+## 10. Tear down
 
 ```bash
+# Navodit
 az group delete -n groww-mcp-rg --yes --no-wait
+
+# Harit
+az group delete -n groww-mcp-harit-rg --yes --no-wait
 ```
+
+> The shared ACR (`growwmcpacr`) lives in Navodit's resource group. Deleting
+> Navodit's resource group also deletes the ACR — deploy Harit with a fresh ACR
+> name in `deploy/.env.harit` if you need to keep Harit running.

@@ -39,6 +39,7 @@ Thumbs.db
 .env
 .env.local
 deploy/.env
+deploy/.env.harit
 
 # MCP local config (contains env vars)
 .mcp.json
